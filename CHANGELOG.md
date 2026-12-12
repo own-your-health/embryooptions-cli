@@ -10,11 +10,10 @@
   (`action`, `name`), not `profile-add/v1` and `profile-remove/v1`. Adding a
   configured profile is exit 2 (was 0 with `added: false`), and removing one
   that is not is exit 2 (was 4).
-- **Breaking: a keychain that refuses the read, or whose dialog nobody answers,
-  is exit 3 (was 1), and one out of reach is exit 5 (was 1).** A denied dialog
-  stays exit 1. `error.reason` is `key_not_read`, or `keychain_unreachable` for
-  the last. What is stored is kept, so a script checks for `key_not_read` before
-  it takes exit 3 for a lost sign-in.
+- **Breaking: a keychain that is out of reach is exit 5 (was 1)**,
+  `error.reason` `keychain_unreachable`: the process outlived its login session,
+  or runs with another HOME. A vault key that was not given is exit 1 as before,
+  now with `error.reason` `key_not_read`.
 - `profiles rename <FROM> <TO>`: the profile stays signed in. `profiles
   leftovers` lists what is kept that no profile in the config has; `--remove
   <STORAGE_NAME>` deletes one after asking. A profile added from now on keeps

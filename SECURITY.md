@@ -71,8 +71,9 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   in the config has, and `--remove` deletes it after asking. `auth reset`
   removes every session and the vault key, for every `--config`, since all of
   them share the vault.
-- A keychain dialog that is denied or not answered stops `auth login` before
+- A keychain dialog that is denied stops `auth login` before
   the window opens or stdin is read, with nothing changed.
+  While it is open, the command waits.
 - The config file holds the profile names and their storage names.
 
 ## What embryooptions never does
