@@ -61,8 +61,11 @@ embryooptions records export --ndjson --profile me | medrec import --from embryo
 with the profile's session, so a later sign-in of the same profile needs
 only `--overwrite`; `auth logout` forgets it with the session.
 
-Every command that reads the site takes `--profile <NAME>`
-(`EMBRYOOPTIONS_PROFILE`); there is no default. `--json` on every command
+Every command that reads the site or uses its sign-in takes `--profile
+<NAME>`, before or after the command. Without it the command is exit 2 and
+lists the configured profiles, before the keychain is read or a request made.
+There is no default, no environment variable names one, and a lone profile is
+never picked. `--json` on every command
 prints one schema-tagged document. In an `api` path, `{memberId}` and
 `{ivfCenterId}` are filled in from your sign-in; `api` reads only your own
 member paths.
@@ -112,7 +115,7 @@ in again:
 
 | Command | Output |
 |---|---|
-| `profiles list\|add\|remove` | `profile-list/v1`, … |
+| `profiles list\|add\|rename\|remove\|leftovers` | `profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1` |
 | `auth login --browser\|--stdin`, `auth status\|logout\|reset` | `auth-login/v1`, `auth-status/v1`, … |
 | `patients list` | `patient-list/v1`: the member the sign-in is, with the id `records export --patient` takes |
 | `accounts list` | `account-list/v1`: the account, what is owed, the bills open and the next bill |
@@ -124,9 +127,67 @@ in again:
 | `api GET <PATH>` | a member API answer under `/api/Members/{memberId}/`, as it came |
 | `config path\|show`, `info`, `completions`, `self-update` | `config/v1`, `cli-info/v1`, … |
 
-Exit codes: 0 ok, 2 usage, 3 signed out or expired (sign in again), 4 not
-found, 5 Embryo Options or the network failed, 6 confirmation needed
-(`--force`).
+| Exit code | When |
+| --- | --- |
+| 0 | ok |
+| 1 | other errors. From the keychain: the vault's key is lost (`embryooptions auth reset`), what is stored does not read (`embryooptions auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 2 | usage |
+| 3 | signed out or expired, or (`error.reason` `account_mismatch`) the profile was signed in as another member or at another clinic while the command ran: run it again. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 4 | not found |
+| 5 | Embryo Options or the network failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another embryooptions held the session lock for too long. After that last one `auth logout` has deleted the session: run it again to finish |
+| 6 | a destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
+
+## Profiles
+
+A storage name is a profile's own and never changes: the name the profile was
+added with, or for one added since `profiles rename` came, that name and 16
+random hex digits (`storage_name` in the config). So a profile removed and
+added again, or a config made anew, starts signed out.
+
+`profiles leftovers` lists what is kept that no profile in this config has, and
+`--remove <STORAGE_NAME>` deletes one after asking. Another `--config` of yours
+may still use a listed one.
+
+`medrec refresh` finds a source's login by the profile's name. After a rename,
+bind the source again: `medrec --profile <FOLDER> refresh add --source <ID>
+--provider-profile <NEW NAME>`.
+
+The id `patients list` gives the member comes from the clinic, the member and
+the name the profile was added with, and a records store such as medrec files
+the records under it. A rename leaves it as it is. For a profile that was
+renamed, only its config entry tells that first name: once the profile is
+removed, or the config is lost, adding it under its present name gives the
+member another id, and the records another patient. To get the first id
+again, add the profile under the first name, sign in, and rename it. When
+another profile has the first name by then, give that one another name before,
+and its own back after. `profiles remove` says which it is when the two names
+differ.
+
+`auth logout` removes the session, then the browser profile. `profiles remove`
+starts with the browser profile and, while Chrome is open on it, removes
+nothing. `auth reset` removes the sessions of every `--config`: they share one
+vault. Embryo Options is not told of a removal.
+
+### Upgrading
+
+Nothing to do for sign-ins: the profiles you have keep their names,
+sessions, browser profiles and settings. Scripts change where they relied on one of these:
+
+- `EMBRYOOPTIONS_PROFILE` is not read. Pass `--profile`.
+- `profiles add` and `profiles remove` print `profile-change/v1`.
+- `profiles add` of a configured profile is exit 2 (it was 0), and `profiles
+  remove` of one that is not is exit 2 (it was 4). A setup step that may run
+  twice checks `profiles list --json` first.
+- A keychain that is out of reach (the process outlived its login session, or
+  runs with another HOME) is exit 5 (it was 1), with `error.reason`
+  `keychain_unreachable`. A vault key that was not given is exit 1 as before,
+  now with `error.reason` `key_not_read`.
+
+Going back to v0.1.1 works until a profile is added or renamed. After that
+v0.1.1 refuses the config (exit 1, "was written by a newer version") and
+changes nothing. Before going back, remove each profile added since and rename
+each renamed one back, with this release. A profile removed for this is added
+and signed in again there.
 
 ## Embryo Options's terms and automated access
 

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.0
+
+- **Breaking: every command that uses a sign-in names its profile with
+  `--profile`.** `EMBRYOOPTIONS_PROFILE` is no longer read. Without the flag it is exit 2,
+  listing the configured profiles, before the keychain is read or a request
+  made.
+- **Breaking: `profiles add` and `profiles remove` print `profile-change/v1`**
+  (`action`, `name`), not `profile-add/v1` and `profile-remove/v1`. Adding a
+  configured profile is exit 2 (was 0 with `added: false`), and removing one
+  that is not is exit 2 (was 4).
+- **Breaking: a keychain that is out of reach is exit 5 (was 1)**,
+  `error.reason` `keychain_unreachable`: the process outlived its login session,
+  or runs with another HOME. A vault key that was not given is exit 1 as before,
+  now with `error.reason` `key_not_read`.
+- `profiles rename <FROM> <TO>`: the profile stays signed in. `profiles
+  leftovers` lists what is kept that no profile in the config has; `--remove
+  <STORAGE_NAME>` deletes one after asking. A profile added from now on keeps
+  what it has under a storage name of its own, so one removed and added again
+  starts signed out.
+- The member's id in exported records stays the same through a rename. `profiles
+  remove` of a renamed profile prints how to get that id again.
+- `auth login` reads the vault's key before the window opens or stdin is read,
+  and stores nothing for a profile that was removed meanwhile.
+- Fixed: when a profile was signed in as another member, or at another clinic,
+  while a command ran, the command could spend that sign-in's refresh token or
+  read on with it. It now stops with exit 3, `error.reason`
+  `account_mismatch`, and sends nothing for the other account.
+- `auth logout` leaves the browser profile in place when the session could not
+  be deleted. `profiles remove` starts with the browser profile, and removes
+  nothing while Chrome is open on it or the keychain is out of reach.
+- `auth reset` says that it covers every `--config` and that Embryo Options is
+  not told.
+- Two embryooptions commands that change the config at once both land.
+- cli-common v0.56.0 and medical-common v0.6.17. Building needs Rust 1.89.
+
+Upgrading and going back: README, "Upgrading".
+
 ## 0.1.1
 
 - A voided charge is not open and not owed, whatever `outstandingBalance`

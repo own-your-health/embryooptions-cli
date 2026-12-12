@@ -49,16 +49,19 @@ dev:
 # Offline smoke test: no network, and never the real keychain, vault or
 # browser profile: EMBRYOOPTIONS_KEYCHAIN_SERVICE names a service that holds
 # nothing, with the vault under target/smoke-config, and embryooptions leaves the
-# kept browser profiles alone. Nothing is stored, so no key is read.
+# kept browser profiles alone. HOME is there too: a config write takes its lock
+# under it. Nothing is stored, so no key is read.
 HERMETIC := EMBRYOOPTIONS_KEYCHAIN_SERVICE=piekstra.embryooptions.hermetic-tests EMBRYOOPTIONS_BASE_URL=http://127.0.0.1:9 XDG_DATA_HOME=$(CURDIR)/target/smoke-data \
-	XDG_CONFIG_HOME=$(CURDIR)/target/smoke-config
+	XDG_CONFIG_HOME=$(CURDIR)/target/smoke-config HOME=$(CURDIR)/target/smoke-home
 smoke: build
 	@./target/debug/$(BIN) --version >/dev/null
-	@env -u EMBRYOOPTIONS_PROFILE ./target/debug/$(BIN) info >/dev/null
-	@env -u EMBRYOOPTIONS_PROFILE ./target/debug/$(BIN) completions bash >/dev/null
+	@./target/debug/$(BIN) info >/dev/null
+	@./target/debug/$(BIN) completions bash >/dev/null
 	@rm -rf target/smoke-config
 	@$(HERMETIC) ./target/debug/$(BIN) -q profiles add smoke >/dev/null
 	@$(HERMETIC) ./target/debug/$(BIN) -q auth status --profile smoke --json >/dev/null
+	@$(HERMETIC) ./target/debug/$(BIN) -q auth status --json >/dev/null 2>&1; \
+		test $$? -eq 2 || { echo "smoke: auth status without --profile is not exit 2"; exit 1; }
 	@$(HERMETIC) ./target/debug/$(BIN) -q api GET '/api/Members/{memberId}/MemberAccount/Member' --profile smoke --json >/dev/null 2>&1; \
 		test $$? -eq 3 || { echo "smoke: api without a session did not exit 3"; exit 1; }
 	@$(HERMETIC) ./target/debug/$(BIN) -q accounts list --profile smoke --json >/dev/null 2>&1; \
@@ -66,7 +69,7 @@ smoke: build
 	@$(HERMETIC) ./target/debug/$(BIN) -q documents list --profile smoke --json | grep -q '"items": \[\]' \
 		|| { echo "smoke: documents list is not empty"; exit 1; }
 	@for c in "auth login" "auth status" "auth logout" "auth reset" "profiles list" "profiles add" \
-		"profiles remove" "config path" "config show" "patients list" "accounts list" "bills list" "bills show" \
+		"profiles rename" "profiles remove" "profiles leftovers" "config path" "config show" "patients list" "accounts list" "bills list" "bills show" \
 		"payments list" "records export" "documents list" "documents download" api info; do \
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"

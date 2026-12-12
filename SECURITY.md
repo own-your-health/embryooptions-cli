@@ -30,7 +30,7 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   (`docs/api.md`).
 - Stores one credential per profile, its Embryo Options session: the
   clinic, the access token, the refresh token, the browser's user agent and
-  the capture time, as the vault entry `<profile>/session`. The vault
+  the capture time, as the vault entry `<storage name>/session`. The vault
   (`pk_cli_auth::vault`) is encrypted owner-only files under
   `~/.config/embryooptions/vault/`, with one key in the keychain (service
   `piekstra.embryooptions`, account `vault-key`). A token never goes on a
@@ -51,17 +51,30 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   exclusive lock on the empty file `~/.config/embryooptions/token-refresh.lock`
   from the read of the stored session to the write of the new pair, and
   sends nothing if another process renewed or signed in meanwhile
-  (cli-common's `RefreshLock`). A sign-in's write and a logout's delete hold
+  (cli-common's `RefreshLock`). When the sign-in stored meanwhile is another
+  member's or another clinic's, the command stops (exit 3) with nothing sent
+  for it. A sign-in's write and a logout's delete hold
   it too. The lock only excludes copies that take it: the protection starts
   once every embryooptions sharing the vault is a release that has it.
 - Keeps one Chrome profile per embryooptions profile for `auth login --browser`:
-  `~/Library/Application Support/piekstra.embryooptions/browser-profile-<profile>`
+  `~/Library/Application Support/piekstra.embryooptions/browser-profile-<storage name>`
   (under `$XDG_DATA_HOME` on Linux), owner-only (`0700`; a launch is refused
   otherwise). `--fresh-profile` signs in without it.
-- `auth logout --profile <NAME>` and `profiles remove <NAME>` remove that
-  profile's session, then its Chrome profile. `auth reset` removes every
-  session and the vault key.
-- The config file holds the profile names.
+- `auth logout --profile <NAME>` removes the profile's session, then its
+  Chrome profile. With Chrome open on it the session is gone, the Chrome
+  profile stays, and the command is an error. `profiles remove <NAME>` starts
+  with the Chrome profile and, with Chrome open on it, removes nothing. Neither
+  needs the vault's key. With the keychain out of reach both stop with nothing
+  removed. Embryo Options is not told: the access token ends after about 10
+  minutes, and the refresh token when it has not been used for days.
+- `profiles leftovers` lists what is kept under a storage name that no profile
+  in the config has, and `--remove` deletes it after asking. `auth reset`
+  removes every session and the vault key, for every `--config`, since all of
+  them share the vault.
+- A keychain dialog that is denied stops `auth login` before
+  the window opens or stdin is read, with nothing changed.
+  While it is open, the command waits.
+- The config file holds the profile names and their storage names.
 
 ## What embryooptions never does
 

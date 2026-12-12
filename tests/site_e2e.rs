@@ -11,6 +11,9 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use embryooptions::app::Config;
 use embryooptions::cli::DownloadArgs;
 use embryooptions::client::api_path;
 use embryooptions::portal::{Env, Site, Warnings};
@@ -19,9 +22,10 @@ use embryooptions::session::{Session, SessionStore};
 use embryooptions::site::Clinic;
 use embryooptions::token::{test_token, Tokens};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::{MemoryKeys, Vault};
-use pk_cli_config::profile::ProfileName;
-use pk_cli_core::RangeArgs;
+use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault};
+use pk_cli_config::profile::{ProfileName, Profiles, StoredProfile, NEWER_KEY};
+use pk_cli_config::ConfigStore;
+use pk_cli_core::{RangeArgs, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::json;
 
@@ -145,8 +149,18 @@ fn routes() -> Routes {
     r
 }
 
-fn adult1() -> ProfileName {
-    ProfileName::parse("adult1").unwrap()
+/// `adult1` as a release from before storage names added it.
+fn configured() -> Profiles {
+    serde_json::from_str(r#"{"adult1":{}}"#).unwrap()
+}
+
+fn adult1() -> StoredProfile {
+    configured().stored(&ProfileName::parse("adult1").unwrap()).unwrap()
+}
+
+/// What `auth login` does with a sign-in, in another process.
+fn sign_in(store: &SessionStore, session: &Session) {
+    store.lock.store_signin(|| store.put(&adult1(), session)).unwrap();
 }
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -163,8 +177,12 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 /// A token for member 4242 at clinic id 7, expiring at `exp`.
 fn token(exp: i64) -> String {
+    token_of(4242, exp)
+}
+
+fn token_of(member: u64, exp: i64) -> String {
     test_token(&json!({
-        "user": json!({ "UserId": 4242, "IVFCenterId": 7, "MemberType": 1 }).to_string(),
+        "user": json!({ "UserId": member, "IVFCenterId": 7, "MemberType": 1 }).to_string(),
         "exp": exp,
         "jti": "dummy-jti",
     }))
@@ -174,8 +192,12 @@ const LATER: i64 = 4_000_000_000;
 
 /// adult1's session at the example clinic.
 fn session(access: String, refresh: Option<&str>) -> Session {
+    session_at("exampleclinic", access, refresh)
+}
+
+fn session_at(clinic: &str, access: String, refresh: Option<&str>) -> Session {
     Session::new(
-        Clinic::parse("exampleclinic").unwrap(),
+        Clinic::parse(clinic).unwrap(),
         Tokens {
             access: Secret::new(access),
             refresh: refresh.map(Secret::new),
@@ -212,6 +234,7 @@ fn env_in(server: &Server, vault: &Shared, access: String, refresh: Option<&str>
         base: server.base.clone(),
         pace: Duration::ZERO,
         warnings: Warnings::kept(),
+        profiles: Box::new(|| Ok(configured())),
     }
 }
 
@@ -537,9 +560,7 @@ fn a_sign_in_during_a_renewal_is_stored_after_it() {
             if request.target == "/api/Auth/RefreshToken" {
                 let other = store_of(&shared);
                 *signer.lock().unwrap() = Some(std::thread::spawn(move || {
-                    other
-                        .put_signin(&adult1(), &session(token(LATER), Some("dummy-refresh-signed-in")))
-                        .unwrap();
+                    sign_in(&other, &session(token(LATER), Some("dummy-refresh-signed-in")));
                 }));
             }
             None
@@ -657,9 +678,7 @@ fn a_read_answered_403_after_a_sign_in_meanwhile_reads_with_it() {
         Box::new(move |request: &Seen| {
             let old = request.token == Some(format!("Bearer {}", token(LATER)));
             (request.target == ACCOUNT_READ && old).then(|| {
-                other
-                    .put_signin(&adult1(), &session(token(SIGNED_IN), Some("dummy-refresh-signed-in")))
-                    .unwrap();
+                sign_in(&other, &session(token(SIGNED_IN), Some("dummy-refresh-signed-in")));
                 (403, "application/json", String::new())
             })
         })
@@ -674,6 +693,170 @@ fn a_read_answered_403_after_a_sign_in_meanwhile_reads_with_it() {
     assert_eq!(seen[1].token, Some(format!("Bearer {}", token(SIGNED_IN))));
     let stored = env.sessions.get(&adult1()).unwrap().unwrap();
     assert_eq!(stored.access_token.expose(), token(SIGNED_IN));
+}
+
+/// A command reads for the member and the clinic it started with. When the
+/// profile was signed in as another member, or at another clinic, meanwhile,
+/// the renewal is exit 3: nothing is sent for that account, and its sign-in
+/// stays as it is. Before the first read, and partway.
+#[test]
+fn a_command_never_goes_on_as_another_member_or_at_another_clinic() {
+    const SIGNED_IN: i64 = 4_200_000_000;
+    let others = [
+        ("exampleclinic", token_of(4243, SIGNED_IN)),
+        ("otherclinic", token(SIGNED_IN)),
+        // Due a renewal itself: its refresh token is not spent either.
+        ("otherclinic", token(EXPIRED)),
+    ];
+    for (clinic, other) in others {
+        let shared = vault("other-partway");
+        let hook: Hook = {
+            let (store, other) = (store_of(&shared), other.clone());
+            Box::new(move |request: &Seen| {
+                (request.target == ACCOUNT_READ).then(|| {
+                    sign_in(&store, &session_at(clinic, other.clone(), Some("dummy-refresh-other")));
+                    (403, "application/json", String::new())
+                })
+            })
+        };
+        let server = serve_with(routes_refreshing(200), Some(hook));
+        let env = env_in(&server, &shared, token(LATER), Some("dummy-refresh"));
+        let partway = Site::open(&env, &adult1()).unwrap().api(&account_path()).err().unwrap();
+        assert_eq!(server.seen.lock().unwrap().len(), 1, "only the first read");
+
+        // The other sign-in is stored while this command waits for the lock.
+        let shared = vault("other-first");
+        let env = env_in(&server, &shared, token(EXPIRED), Some("dummy-refresh"));
+        let (held, holding) = std::sync::mpsc::channel();
+        let (store, lock, stored) = (store_of(&shared), lock_of(&shared), other.clone());
+        let signer = std::thread::spawn(move || {
+            let store_it = || {
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                store.put(&adult1(), &session_at(clinic, stored, Some("dummy-refresh-other")))
+            };
+            lock.hold(store_it).unwrap();
+        });
+        holding.recv().unwrap();
+        let first = Site::open(&env, &adult1()).err().unwrap();
+        signer.join().unwrap();
+        assert_eq!(server.seen.lock().unwrap().len(), 1, "nothing more was sent");
+
+        for e in [partway, first] {
+            assert_eq!((e.exit_code(), e.reason()), (3, Some(Reason::AccountMismatch)), "{e}");
+            assert!(!e.to_string().contains("424"), "{e}");
+        }
+        let kept = env.sessions.get(&adult1()).unwrap().unwrap();
+        assert_eq!(kept.access_token.expose(), other);
+        assert_eq!(kept.clinic.slug(), clinic);
+    }
+}
+
+/// A renewal stores nothing for a profile that was removed while it ran, also
+/// when one of its name was added again. The command goes on with the pair it
+/// was given, and says so.
+#[test]
+fn a_renewal_stores_nothing_for_a_removed_profile() {
+    for added_again in [false, true] {
+        let server = serve(routes_refreshing(200));
+        let mut env = env_in(&server, &vault("removed"), token(EXPIRED), Some("dummy-refresh"));
+        env.profiles = Box::new(move || {
+            let mut now = Profiles::new();
+            assert!(!added_again || now.add(ProfileName::parse("adult1").unwrap()));
+            Ok(now)
+        });
+        Site::open(&env, &adult1()).unwrap();
+        let kept = env.sessions.get(&adult1()).unwrap().unwrap();
+        assert_eq!(kept.access_token.expose(), token(EXPIRED));
+        assert!(
+            env.warnings.lines()[0].contains("was not stored"),
+            "{:?}",
+            env.warnings.lines()
+        );
+    }
+}
+
+/// What v0.1.1 wrote (`fixtures/written-by-v0.1.1.json`) is read with no
+/// sign-in and no new key: the session and the browser profile. A rename moves
+/// neither and leaves the patient's id as v0.1.1 gave it, and so does removing
+/// the profile and adding it again. The config keeps the shape v0.1.1 reads
+/// until the rename.
+#[test]
+fn what_v0_1_1_stored_works_without_a_new_sign_in() {
+    /// `patient-<clinic>-<hash of the clinic, adult1 and the member's id>`.
+    const PATIENT: &str = "patient-exampleclinic-333b24b8f66081bc";
+    let dir = temp_dir("upgrade");
+    std::fs::create_dir_all(dir.join("vault")).unwrap();
+    let old: serde_json::Value = serde_json::from_str(include_str!("fixtures/written-by-v0.1.1.json")).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, old["config"].to_string()).unwrap();
+    for (file, sealed) in old["vault"].as_object().unwrap() {
+        let bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
+        std::fs::write(dir.join("vault").join(file), bytes).unwrap();
+    }
+    let keys = Arc::new(MemoryKeys::new());
+    let key = Secret::new(old["vault_key"].as_str().unwrap());
+    keys.set("vault-key", &key).unwrap();
+    // v0.1.1 kept Chrome's profile here, by the profile's name.
+    std::fs::create_dir_all(dir.join("piekstra.embryooptions/browser-profile-adult1")).unwrap();
+    let config = || {
+        let store = ConfigStore::new("embryooptions").with_override(Some(path.clone()));
+        store.with_lock_dir(&dir)
+    };
+    let name = |n: &str| ProfileName::parse(n).unwrap();
+    let stored = |n: &str| config().load::<Config>().unwrap().profiles.stored(&name(n)).unwrap();
+    let server = serve(reader_routes());
+    let reader = || Env {
+        sessions: store_of(&(keys.clone(), dir.join("vault"))),
+        base: server.base.clone(),
+        pace: Duration::ZERO,
+        warnings: Warnings::kept(),
+        profiles: Box::new(|| panic!("nothing is renewed")),
+    };
+    let patient = |who: &StoredProfile| {
+        let env = reader();
+        let site = Site::open(&env, who).unwrap();
+        let list = readers::patients(&site).unwrap();
+        list["items"][0]["id"].as_str().unwrap().to_string()
+    };
+    let files = || {
+        let all = std::fs::read_dir(dir.join("vault")).unwrap();
+        let mut all: Vec<String> = all.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        all.retain(|f| !f.starts_with('.'));
+        all.sort();
+        all
+    };
+    let before = files();
+    assert_eq!(before.len(), 2);
+    assert_eq!(patient(&stored("adult1")), PATIENT);
+    let raw = || std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !raw().contains(NEWER_KEY) && !raw().contains("storage_name"),
+        "{}",
+        raw()
+    );
+
+    let rename = |c: &mut Config| c.profiles.rename(&name("adult1"), &name("home"));
+    config().update(rename).unwrap();
+    let home = stored("home");
+    assert_eq!(patient(&home), PATIENT);
+    assert!(pk_cli_browser::named_profile_exists_in(&dir, "embryooptions", home.storage()).unwrap());
+    assert_eq!(files(), before);
+    assert_eq!(keys.writes(), 1, "the key stays the one v0.1.1 made");
+    assert!(raw().contains(NEWER_KEY));
+
+    let again = |c: &mut Config| {
+        assert!(c.profiles.add(name("adult1")));
+        Ok(())
+    };
+    config().update(again).unwrap();
+    let again = stored("adult1");
+    assert_ne!(again.storage(), home.storage());
+    assert!(reader().sessions.get(&again).unwrap().is_none());
+    let signed_in = session(token(LATER), None);
+    reader().sessions.put(&again, &signed_in).unwrap();
+    assert_eq!(patient(&again), PATIENT);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A read's 403 with no refresh token stored is the 403, with nothing more
@@ -741,6 +924,7 @@ fn no_session_is_exit_3_naming_the_sign_in() {
         base: server.base.clone(),
         pace: Duration::ZERO,
         warnings: Warnings::kept(),
+        profiles: Box::new(|| Ok(configured())),
     };
     let e = Site::open(&env, &adult1()).err().unwrap();
     assert_eq!(e.exit_code(), 3);
