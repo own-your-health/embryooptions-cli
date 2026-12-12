@@ -1,0 +1,14 @@
+{
+  "synthetic": "Written by embryooptions v0.1.1's own code (SessionStore::put, ConfigStore::save) with dummy values. vault_key is the keychain item, made for this file.",
+  "config": {
+    "profiles": {
+      "adult1": {},
+      "adult2": {}
+    }
+  },
+  "vault": {
+    "70ae2f61cf48afade9def9458e9969ff391a3f1debc3a5a22b48a40f2cec2739.pkv": "UEtWMfvQW5pV1qoGFWIfCGbfC9Pyhd38CrgwlLCpGMue4nXuJ4Jzj6DNRmfBAFmUBB5hjAN+CUfEX9zMhkjIB8EklsvPtftzO+1IwBixhpvxg4+syP6aTVZ6fpXZO8SyZ0TNOKYQkfwjqsJ3vE3IuGvskjOT0Uhd6HSVkXMRjQq1OBzQpeIufcpG+0wATDLEPfDZxEsfnK6UWAcQc5yTET3QZO4JgqkbLfiKcPgOVMGuOxBRm1Pc5slkgWxuZI0IedO9pijLd2f8JQLk6GvKqIvzk2VZX3W9j9Z5ozwDAi72oKk5+pyK/sSG3406EFI+izI8Jaj+74LKF4G05+jw8GICtvrUpuCVQtJTltqbjHW0EDHNH4Lo/5YWh+IFh8kVivdp69R+J688krwA1eXDkaIP6YmNADu4mmmIUyQfcIt3AjE1wKKcJEOhtXvkxWhFCJHyAipg5sjnWIo6jQ0BCspbTmDWn8MJ6HzGD/aPD5A7VIUeMeVip+1wWtgltAkB4MHoFq1PTLVSfGlF63bpzHeGWtTGdbg4/m2css4/tXmgBQFfDiXK05f7d8lQFvr2XLvXKO+w/iaDE4SPAe+/kETgFW4VoA==",
+    "715018c5412f07e403e79a51da5a8b0e112b96f176e5e550f40cca508494431b.pkv": "UEtWMRpj2bV+0QNvOhpLBvOBksy8ux87/LgS7flZUu1Kzq7pkR0l5C6uS9314TvXIxXFUocVfsWgKyX2udlrzFMEJDRp7VjkHhNxmjsZbOarlTk1CvhI8Ww5OL3j8KibP4CSGZvcdeOcGFXH2pvExlA8D1piMVkT6OIS3LSVgczHF6upWpvdyJvZCXXA130K+yvO/NJJDQZfYPJft1sWUi31YBFgSeNT9FOfUmcjQUWravveVdPDGP/1SwVLVYp+uolgKWFXaVZUzPnkP2VMfwWTZOIW4LoC5m3NB6AarbQxsgKUDkMDpvc0+CyICprUNprYIBggPjCyfUGcLvXkK8G75DRgnWOfr9hZGmUdEafPR3S6KTgWD2efElFrnlOk0Nh80PO6M9nQaVIVGv6YI7f75rMZV5qj1nCEjO/QYWrReVXV9FlWicWGpVRPwfABJPcLYbIRJ8wFoPpmr43p9DCP6/mlWWTVtUz+D4AKz39paV9ahzm1SCejLV+1TmeyvYI0WPJlLAfObuC/esqIeQ0B/1/x7l8q5cwhPIc4M9LZf1wyLIeLi/G6a4bxR2mk5RtVhdmfiW3Upl+BGjyuB5YQWTG6cA=="
+  },
+  "vault_key": "{\"format\":1,\"key\":\"abababababababababababababababababababababababababababababababab\"}"
+}

@@ -5,7 +5,9 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::profile::store_renewal;
+use pk_cli_config::profile::{Profiles, StoredProfile};
+use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, Reason};
 
 use crate::client::{self, Answer, ApiPath, Client};
@@ -21,12 +23,15 @@ pub struct Env {
     /// The least time between one answer and the next request.
     pub pace: Duration,
     pub warnings: Warnings,
+    /// The profiles as they are when it is called: a renewal stores nothing for
+    /// one that was removed.
+    pub profiles: Box<dyn Fn() -> Result<Profiles, CliError>>,
 }
 
 impl Env {
     /// The binary's: the vault, the member API, [`client::PACE`] apart,
     /// warnings on stderr.
-    pub fn for_binary() -> Result<Env, CliError> {
+    pub fn for_binary(config: ConfigStore) -> Result<Env, CliError> {
         // The base first: a refused override reaches no vault.
         let base = client::base()?;
         Ok(Env {
@@ -34,6 +39,7 @@ impl Env {
             base,
             pace: client::PACE,
             warnings: Warnings::stderr(),
+            profiles: Box::new(move || crate::app::configured(&config)),
         })
     }
 
@@ -72,7 +78,7 @@ impl Warnings {
 /// A profile's signed-in reads.
 pub struct Site<'e> {
     env: &'e Env,
-    profile: ProfileName,
+    profile: StoredProfile,
     session: RefCell<Session>,
     client: RefCell<Client>,
     claims: Claims,
@@ -91,11 +97,12 @@ impl<'e> Site<'e> {
     /// ([`renew`]). A renewal that fails for any reason but a refused refresh
     /// token (exit 3) leaves a token that has not yet expired to be read
     /// with, with a warning.
-    pub fn open(env: &'e Env, profile: &ProfileName) -> Result<Site<'e>, CliError> {
-        let mut session = env.sessions.load(profile)?;
+    pub fn open(env: &'e Env, stored: &StoredProfile) -> Result<Site<'e>, CliError> {
+        let profile = stored.name();
+        let mut session = env.sessions.load(stored)?;
         let mut renewed = false;
         if due(&session) {
-            match renew(env, profile, due) {
+            match renew(env, stored, &session, due) {
                 Ok((latest, granted)) => {
                     session = latest;
                     renewed = granted;
@@ -140,7 +147,7 @@ impl<'e> Site<'e> {
         let client = Client::new(&session, profile, &env.base, env.pace)?;
         Ok(Site {
             env,
-            profile: profile.clone(),
+            profile: stored.clone(),
             session: RefCell::new(session),
             client: RefCell::new(client),
             claims,
@@ -148,8 +155,13 @@ impl<'e> Site<'e> {
         })
     }
 
-    pub fn profile(&self) -> &ProfileName {
-        &self.profile
+    /// What tells this profile's member from the same member's under another
+    /// one: the name the profile was added with. It heads the storage name, so
+    /// a rename leaves it, and a profile added again under its name has it
+    /// again.
+    pub fn added_as(&self) -> &str {
+        let storage = self.profile.storage().as_str();
+        storage.split_once('.').map_or(storage, |(name, _)| name)
     }
 
     /// The clinic the session was signed in at.
@@ -206,7 +218,7 @@ impl<'e> Site<'e> {
         }
         let presented = self.session.borrow().access_token.expose().to_string();
         self.client.borrow().pause();
-        let (latest, _) = renew(self.env, &self.profile, |stored| {
+        let (latest, _) = renew(self.env, &self.profile, &self.session.borrow(), |stored| {
             stored.refresh_token.is_some() && stored.access_token.expose() == presented
         })?;
         if latest.access_token.expose() == presented {
@@ -216,10 +228,10 @@ impl<'e> Site<'e> {
         if member.is_none() || member != self.claims.member_id {
             return Err(CliError::Auth(format!(
                 "profile `{}`'s renewed Embryo Options sign-in is not the same member's",
-                self.profile
+                self.profile.name()
             ))
             .because(Reason::CredentialRefused)
-            .with_remedy(client::login_remedy(&self.profile, &latest.clinic)));
+            .with_remedy(client::login_remedy(self.profile.name(), &latest.clinic)));
         }
         let client = self.client.borrow().replaced(&latest)?;
         *self.client.borrow_mut() = client;
@@ -232,16 +244,23 @@ impl<'e> Site<'e> {
 /// ([`SessionStore::renew`]): the stored session is read again and, if
 /// `due` still holds for it, [`client::refresh`] asks for a new pair, which
 /// is stored. Otherwise another process renewed or signed in meanwhile, and
-/// its session is the answer, with nothing sent. A new pair that cannot be
+/// its session is the answer, with nothing sent, when it is the same member's
+/// at the same clinic as `held`, and exit 3 when it is not. A new pair that cannot be
 /// stored is still the answer, with a warning: the refresh has already
 /// spent the old one. The flag says whether a pair was granted.
-fn renew(env: &Env, profile: &ProfileName, due: impl FnOnce(&Session) -> bool) -> Result<(Session, bool), CliError> {
+fn renew(
+    env: &Env,
+    stored: &StoredProfile,
+    held: &Session,
+    due: impl FnOnce(&Session) -> bool,
+) -> Result<(Session, bool), CliError> {
+    let profile = stored.name();
     let mut granted = false;
-    let session = env.sessions.renew(profile, due, |latest| {
+    let session = env.sessions.renew(stored, held, due, |latest| {
         let tokens = client::refresh(&env.base, &latest, profile)?;
         let fresh = latest.renewed(tokens);
         granted = true;
-        if let Err(e) = env.sessions.put(profile, &fresh) {
+        if let Err(e) = store_renewal(&env.profiles, stored, |_| env.sessions.put(stored, &fresh)) {
             env.warnings.warn(format!(
                 "profile `{profile}`'s renewed Embryo Options sign-in was not stored ({e}); this command reads \
                  with it, and the next may need `{}`",

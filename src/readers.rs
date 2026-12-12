@@ -5,9 +5,10 @@
 //!
 //! One sign-in is one member at one clinic, with one account. The
 //! organization's id is the clinic's subdomain. The patient's is the
-//! clinic with a hash of the profile and the member's id, so it holds
-//! across sign-ins to the profile, and a profile reused for another
-//! member gets another id rather than merging two people's records. The
+//! clinic with a hash of the name the profile was added with and the
+//! member's id, so it holds across sign-ins to the profile and a rename of
+//! it, and a profile reused for another member gets another id rather than
+//! merging two people's records. The
 //! member's id itself never shows.
 //!
 //! Every reader reads the same three answers first ([`book`]): the
@@ -200,7 +201,7 @@ pub fn book(site: &Site) -> Result<Book, CliError> {
         .clone()
         .or_else(|| member.clinic_name.clone())
         .unwrap_or_else(|| slug.clone());
-    let key = format!("{slug}\n{}\n{}", site.profile(), site.member_id());
+    let key = format!("{slug}\n{}\n{}", site.added_as(), site.member_id());
     Ok(Book {
         member,
         clinic,

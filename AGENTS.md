@@ -25,7 +25,7 @@ questions).
 | File | Owns |
 |---|---|
 | `src/cli.rs` | the clap tree |
-| `src/app.rs` | dispatch, argument checks, profiles, config, info, output |
+| `src/app.rs` | dispatch, argument checks, `Host` (what `profiles` removes and lists), config, info, output |
 | `src/auth.rs` | `auth login` (`--clinic`, `--browser`, `--stdin`), `status`, `logout` of one `--profile`, `auth reset`: the browser-profile seams |
 | `src/session.rs` | `SessionStore`: get, put and delete a profile's session (clinic, tokens, user agent) in the vault; the only code that knows where it lives |
 | `src/site.rs` | `Clinic`, the sign-in's browser capture (`TOKENS_JS`) and the token check (`SESSION_CHECK`, `judge`) |
@@ -68,24 +68,34 @@ These are not negotiable.
 
 ## Profiles, the clinic and the session
 
-Every command that reads the site takes `--profile <NAME>`
-(`EMBRYOOPTIONS_PROFILE`), which must be configured (`profiles add`); a
+Every command that reads the site or uses its sign-in takes `--profile <NAME>`
+(medical-common DESIGN.md §1.1), which must be configured (`profiles add`); a
 missing or unknown one is exit 2 listing the configured ones, and a lone
-profile is never picked (`pk_cli_config::profile::resolve`).
+profile is never picked. `profiles` is cli-common's.
+
+What is kept for a profile is named by `StoredProfile::storage()`, never by the
+profile's name, which a rename changes. The patient's id is hashed from the
+name the profile was added with (`Site::added_as`), so a rename does not give a
+member a second record. Every write and removal of a session goes through
+`SessionStore::lock`, which is not re-entrant. A renewal goes on only with the
+same member at the same clinic (`Session::same_account`). Only `Held::Lost` may
+be replaced or removed unread: an error is a keychain that did not give the key,
+and stops a command with nothing changed.
 
 A profile is one Embryo Options login, and a login belongs to one clinic.
 `auth login --clinic <SLUG>` names it (a DNS label, `site::Clinic`); it is
 stored with the session, so the profile's later sign-ins reuse it, and
 `auth logout` forgets it. The config holds only profile names.
 
-A session is the vault entry `<profile>/session`
+A session is the vault entry `<storage name>/session`
 (`pk_cli_auth::vault::Vault::for_binary("embryooptions")`: one keychain item,
 `vault-key` in `piekstra.embryooptions`, and an encrypted file per entry
 under `~/.config/embryooptions/vault/`): the clinic, the access token, the
 refresh token, the browser's user agent and the capture time. A `--browser`
 sign-in runs in the profile's own kept Chrome profile
-(`Launch::profile_name`). `profiles remove` removes the session and that
-browser profile before the profile; `auth reset` is `Vault::clear`.
+(`Launch::profile_name`). `profiles remove` removes that
+browser profile, the session, then the profile; `auth reset` is `Vault::clear`
+under the lock.
 
 The sign-in is the clinic web app's own: user name, password and an
 invisible reCAPTCHA. Never work around the reCAPTCHA or drive the sign-in
@@ -139,7 +149,7 @@ service that holds nothing, with a temp `XDG_CONFIG_HOME`. Tokens in tests
 are built by `token::test_token` from synthetic claims.
 
 - `tests/cli_surface.rs`: every `--help`, exit codes, JSON errors, argument
-  checks before a session is read (the clinic included), profile selection,
+  checks before a session is read (the clinic included), `profiles`,
   `NO_COLOR`.
 - `tests/site_e2e.rs`: the reads in-process against a loopback server, the
   session in an in-memory vault: the token headers, the member's id filled

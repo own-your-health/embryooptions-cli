@@ -1,13 +1,16 @@
 //! The commands: argument checks, which profile, and output.
 
-use clap::parser::ValueSource;
-use clap::{ArgMatches, CommandFactory, FromArgMatches};
-use pk_cli_config::profile::{self, ProfileName, Profiles};
+use clap::{CommandFactory, Parser};
+use pk_cli_config::profile::command::{run_without_adopt, update_in, Change, DropEntry, ProfileHost};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::info::{AuthInfo, CliInfo};
 use pk_cli_core::{output, CliError, Paged, RangeArgs};
 use pk_cli_selfupdate::Updater;
-use pk_med_records::{create_export_file, Finished, RecordsExport, Trailer};
+use pk_med_records::{
+    create_export_file, refuse_profile, require_profile, EarlierSignIns, Finished, RecordsExport, Trailer,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -17,7 +20,6 @@ use crate::portal::{Env, Site};
 use crate::readers;
 
 const REPO: &str = "own-your-health/embryooptions-cli";
-pub const PROFILE_ENV: &str = "EMBRYOOPTIONS_PROFILE";
 /// The profiles `info` names (cli-info/v1).
 pub const PROFILES: &[&str] = &[pk_med_records::PROFILE, pk_cli_documents::PROFILE];
 
@@ -37,9 +39,7 @@ pub fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    cli.profile_flag = profile_flag(&matches);
+    let cli = Cli::parse();
     match run(&cli) {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
@@ -47,34 +47,9 @@ pub fn main() {
     }
 }
 
-/// Whether `--profile` was given on the command line, before or after the
-/// subcommand, rather than through [`PROFILE_ENV`].
-pub fn profile_flag(matches: &ArgMatches) -> bool {
-    let mut m = matches;
-    let mut on_line = m.value_source("profile") == Some(ValueSource::CommandLine);
-    while let Some((_, sub)) = m.subcommand() {
-        m = sub;
-        on_line |= m.value_source("profile") == Some(ValueSource::CommandLine);
-    }
-    on_line
-}
-
-/// The profile a command signs in as, which must be configured: a missing,
-/// malformed or unknown name is exit 2 listing the configured ones, and a
-/// lone profile is never picked.
-pub fn resolve_profile(given: Option<&str>, configured: &Profiles) -> Result<ProfileName, CliError> {
-    profile::resolve(given.filter(|g| !g.is_empty()), PROFILE_ENV, configured, BIN)
-}
-
-/// For a command that needs no sign-in: `--profile` on its command line is
-/// exit 2, and the variable is not read.
+/// For a command that uses no one profile's sign-in: `--profile` is exit 2.
 fn no_profile(cli: &Cli, command: &str) -> Result<(), CliError> {
-    if cli.profile_flag {
-        return Err(CliError::Usage(format!(
-            "`{BIN} {command}` needs no sign-in and takes no --profile"
-        )));
-    }
-    Ok(())
+    refuse_profile(cli.profile.profile.as_deref(), BIN, command)
 }
 
 fn store(cli: &Cli) -> ConfigStore {
@@ -89,18 +64,24 @@ fn note(cli: &Cli, msg: &str) {
 
 /// The process's exit code: 0, or an incomplete stream's error code.
 pub fn run(cli: &Cli) -> Result<i32, CliError> {
-    let profiles = || -> Result<Profiles, CliError> { Ok(store(cli).load::<Config>()?.profiles) };
-    let signed_in = || -> Result<ProfileName, CliError> { resolve_profile(cli.profile.as_deref(), &profiles()?) };
+    let profiles = || configured(&store(cli));
+    // The login `--profile` names, which must be configured: exit 2 otherwise,
+    // before any keychain read or request.
+    let signed_in = || {
+        let given = cli.profile.profile.as_deref();
+        require_profile(given, &profiles()?, BIN, EarlierSignIns::Never)
+    };
     match &cli.command {
         Command::Auth(AuthCmd::Reset { force }) => {
             no_profile(cli, "auth reset")?;
-            crate::auth::reset(*force, cli.common.interactive(), cli.common.json, cli.common.quiet)?;
+            let (json, quiet) = (cli.common.json, cli.common.quiet);
+            crate::auth::reset(*force, cli.common.interactive(), json, quiet, profiles)?;
         }
         Command::Auth(cmd) => {
             let profile = signed_in()?;
             let (json, quiet) = (cli.common.json, cli.common.quiet);
             match cmd {
-                AuthCmd::Login(args) => crate::auth::login(args, &profile, json, quiet)?,
+                AuthCmd::Login(args) => crate::auth::login(args, &profile, json, quiet, profiles)?,
                 AuthCmd::Status => crate::auth::status(&profile, json, quiet)?,
                 AuthCmd::Logout => crate::auth::logout(&profile, json, quiet)?,
                 AuthCmd::Reset { .. } => unreachable!("handled above"),
@@ -108,7 +89,7 @@ pub fn run(cli: &Cli) -> Result<i32, CliError> {
         }
         Command::Profiles(cmd) => {
             no_profile(cli, "profiles")?;
-            profiles_cmd(cli, cmd)?;
+            run_without_adopt(cmd, &Host(&store(cli)), &cli.common)?;
         }
         Command::Config(cmd) => {
             no_profile(cli, "config")?;
@@ -116,18 +97,18 @@ pub fn run(cli: &Cli) -> Result<i32, CliError> {
         }
         Command::Patients(PatientsCmd::List) => {
             let profile = signed_in()?;
-            let v = read(&profile, readers::patients)?;
+            let v = read(cli, &profile, readers::patients)?;
             print_list(cli, &v, &["id", "organization", "relationship", "kind"], "patients");
         }
         Command::Accounts(AccountsCmd::List) => {
             let profile = signed_in()?;
-            let v = read(&profile, readers::accounts_list)?;
+            let v = read(cli, &profile, readers::accounts_list)?;
             print_list(cli, &v, readers::ACCOUNT_COLUMNS, "accounts");
         }
         Command::Bills(BillsCmd::List(args)) => {
             args.range.validate()?;
             let profile = signed_in()?;
-            let v = read(&profile, |site| readers::bills_list(site, args.open, &args.range))?;
+            let v = read(cli, &profile, |site| readers::bills_list(site, args.open, &args.range))?;
             print_list(cli, &v, readers::BILL_COLUMNS, "bills");
         }
         Command::Bills(BillsCmd::Show(args)) => {
@@ -135,20 +116,20 @@ pub fn run(cli: &Cli) -> Result<i32, CliError> {
                 return Err(CliError::Usage(format!("give the bill's id from `{BIN} bills list`")));
             }
             let profile = signed_in()?;
-            let v = read(&profile, |site| readers::bill_show(site, &args.id))?;
+            let v = read(cli, &profile, |site| readers::bill_show(site, &args.id))?;
             print_bill(cli, &v);
         }
         Command::Payments(PaymentsCmd::List(args)) => {
             args.range.validate()?;
             let profile = signed_in()?;
-            let v = read(&profile, |site| readers::payments_list(site, &args.range))?;
+            let v = read(cli, &profile, |site| readers::payments_list(site, &args.range))?;
             print_list(cli, &v, readers::PAYMENT_COLUMNS, "payments");
         }
         Command::Records(RecordsCmd::Export(args)) => {
             // Its own checks first: they reach neither the vault nor the site.
             export_args(cli, args)?;
             let profile = signed_in()?;
-            return export(cli, &Env::for_binary()?, &profile, args);
+            return export(cli, &Env::for_binary(store(cli))?, &profile, args);
         }
         Command::Documents(DocumentsCmd::List) => {
             signed_in()?;
@@ -177,7 +158,7 @@ pub fn run(cli: &Cli) -> Result<i32, CliError> {
         Command::Api(args) => {
             let path = crate::client::api_path(&args.path)?;
             let profile = signed_in()?;
-            let env = Env::for_binary()?;
+            let env = Env::for_binary(store(cli))?;
             let site = Site::open(&env, &profile)?;
             let answer = site.api(&path)?;
             print_api(cli, &answer);
@@ -237,8 +218,8 @@ fn to_json(v: &impl Serialize) -> Result<serde_json::Value, CliError> {
 }
 
 /// One signed-in command's read: the profile's session, then `f`.
-fn read<T>(profile: &ProfileName, f: impl FnOnce(&Site) -> Result<T, CliError>) -> Result<T, CliError> {
-    let env = Env::for_binary()?;
+fn read<T>(cli: &Cli, profile: &StoredProfile, f: impl FnOnce(&Site) -> Result<T, CliError>) -> Result<T, CliError> {
+    let env = Env::for_binary(store(cli))?;
     let site = Site::open(&env, profile)?;
     f(&site)
 }
@@ -306,7 +287,7 @@ pub fn incomplete_exit(trailer: &Trailer) -> i32 {
 
 /// `records export` on `env`: the stream on stdout, or with `-o` (a test's
 /// server only) in DIR/records.ndjson with a summary.
-pub fn export(cli: &Cli, env: &Env, profile: &ProfileName, args: &ExportArgs) -> Result<i32, CliError> {
+pub fn export(cli: &Cli, env: &Env, profile: &StoredProfile, args: &ExportArgs) -> Result<i32, CliError> {
     let (patient, org, since) = (args.patient.as_deref(), args.org.as_deref(), args.since.as_deref());
     if let Some(dir) = &args.output {
         // A plain file of records is for a test's server only: medrec reads
@@ -317,8 +298,9 @@ pub fn export(cli: &Cli, env: &Env, profile: &ProfileName, args: &ExportArgs) ->
             )
             .with_remedy(format!(
                 "`--ndjson` writes the stream to stdout; import real records with medrec, which runs that itself: \
-                 `medrec --profile <FOLDER> import --from {BIN} --from-profile {profile} --patient <ID>` \
-                 (`{BIN} patients list` shows the id)"
+                 `medrec --profile <FOLDER> import --from {BIN} --from-profile {} --patient <ID>` \
+                 (`{BIN} patients list` shows the id)",
+                profile.name()
             )));
         }
         let site = Site::open(env, profile)?;
@@ -396,93 +378,40 @@ fn print_api(cli: &Cli, a: &crate::client::Answer) {
 
 // -------------------------------------------------------------- profiles
 
-/// `profiles list|add|remove` (cli-common DESIGN.md §2.5): the logins, by
-/// name, in the config. Removing one removes what embryooptions keeps for it
-/// first.
-fn profiles_cmd(cli: &Cli, cmd: &ProfilesCmd) -> Result<(), CliError> {
-    let store = store(cli);
-    let json_mode = cli.common.json;
-    match cmd {
-        ProfilesCmd::List => {
-            let cfg: Config = store.load()?;
-            let list = cfg.profiles.list();
-            if json_mode {
-                output::json(&serde_json::to_value(&list).unwrap_or_default());
-            } else if list.profiles.is_empty() {
-                note(
-                    cli,
-                    &format!("no profiles: `{BIN} profiles add <NAME>`, one per Embryo Options user name"),
-                );
-            } else {
-                for p in &list.profiles {
-                    println!("{}", p.name);
-                }
-            }
+/// The profiles in the config as it is now.
+pub(crate) fn configured(store: &ConfigStore) -> Result<Profiles, CliError> {
+    Ok(store.load::<Config>()?.profiles)
+}
+
+/// What embryooptions keeps for a profile beside its config entry: the vault entry
+/// and the browser profile, under its storage name.
+struct Host<'a>(&'a ConfigStore);
+
+impl ProfileHost for Host<'_> {
+    type Help = Help;
+    fn bin(&self) -> &str {
+        BIN
+    }
+    fn load(&self) -> Result<Profiles, CliError> {
+        configured(self.0)
+    }
+    fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
+        self.update(&mut |now| {
+            *now = profiles.clone();
             Ok(())
-        }
-        ProfilesCmd::Add { name } => {
-            let name = ProfileName::parse(name)?;
-            let mut cfg: Config = store.load()?;
-            let added = cfg.profiles.add(name.clone());
-            if added {
-                store.save(&cfg)?;
-            }
-            output::emit(
-                json_mode,
-                "profile-add",
-                json!({ "profile": name.as_str(), "added": added }),
-                |_| {
-                    note(
-                        cli,
-                        &if added {
-                            format!(
-                                "added profile {name}; sign in with `{BIN} auth login --browser --clinic <SLUG> --profile \
-                                 {name}`"
-                            )
-                        } else {
-                            format!("profile {name} is already configured")
-                        },
-                    )
-                },
-            );
-            Ok(())
-        }
-        ProfilesCmd::Remove { name, force } => {
-            let name = ProfileName::parse(name)?;
-            // Whether it can ask, before the config or the vault is read.
-            pk_cli_core::confirm::require_confirmable(*force, cli.common.interactive(), "remove a profile")?;
-            let cfg: Config = store.load()?;
-            if !cfg.profiles.contains(&name) {
-                return Err(CliError::NotFound(format!("no profile `{name}`"))
-                    .with_remedy(format!("`{BIN} profiles list` shows the configured ones")));
-            }
-            pk_cli_core::confirm::confirm(
-                *force,
-                &format!("Remove profile {name}, its stored session and its browser profile?"),
-            )?;
-            let done = crate::auth::forget_login(&name)?;
-            let mut cfg: Config = store.load()?;
-            cfg.profiles.remove(&name);
-            store.save(&cfg)?;
-            let mut v = json!({ "profile": name.as_str(), "session_removed": done.session_removed });
-            if let Some(removed) = done.browser_profile_removed {
-                v["browser_profile_removed"] = removed.into();
-            }
-            output::emit(json_mode, "profile-remove", v, |_| {
-                note(
-                    cli,
-                    &format!(
-                        "removed profile {name}: {}",
-                        if done.session_removed {
-                            "its session was removed"
-                        } else {
-                            "no session was stored"
-                        }
-                    ),
-                )
-            });
-            Ok(())
-        }
+        })
+    }
+    fn update(&self, change: Change<'_>) -> Result<(), CliError> {
+        update_in(self.0, |cfg: &mut Config| &mut cfg.profiles, change)
+    }
+    fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+        crate::auth::remove_login(gone, drop_entry)
+    }
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        crate::auth::leftovers(args, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        crate::auth::remove_leftover(left)
     }
 }
 

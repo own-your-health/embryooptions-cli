@@ -156,7 +156,8 @@ embryooptions renews before a command's first read (`portal::Site::open`,
   present the same one. The renewal holds cli-common's `RefreshLock`
   (`~/.config/embryooptions/token-refresh.lock`) from the read of the
   stored session to the write of the new pair, and sends nothing if
-  another process renewed or signed in meanwhile. A sign-in's write and a
+  another process renewed or signed in meanwhile. A sign-in stored meanwhile
+  for another member or clinic stops the command (exit 3). A sign-in's write and a
   logout's delete take the lock too, so a renewal in flight cannot undo
   them.
 - A refresh answered 401 or 403 is exit 3, naming
@@ -256,7 +257,7 @@ answers, in this order, before it prints or writes anything:
 | Command | Reads | Fields used |
 |---|---|---|
 | every reader | `MemberAccount/Member?ivfCenterId={ivfCenterId}`, `MemberIvfCenter`, then `MemberAccount/MemberPaymentHistoryAll?pageNumber=<n>&pageSize=50` from page 1 | the account's `id`, `billingBalance`, `adminFeeBalance`, `ivfCenterName`; the clinic's `name` and `merchantAccountDetails.currencyCode`; every history row as above. A `MemberIvfCenter` that fails (but for a sign-in that has ended, exit 3) is a warning and no clinic answer: the account names the clinic, and `records export`, which needs the currency, is exit 5 |
-| `patients list` | as above | the clinic's subdomain and, hashed with the profile, the token's member id: the patient id. The member id never shows |
+| `patients list` | as above | the clinic's subdomain and, hashed with the name the profile was added with, the token's member id: the patient id. The member id never shows |
 | `accounts list` | as above, then `Member/UpComingBills` for a `CRY` member | the account; how many charges and payments, the open charges and what they owe; the upcoming bill |
 | `bills list [--open] [--since] [--until] [--limit]` | as above | the charges: `id`, the billing period (else the day of `timestamp`), `timestamp`, `memberPaymentTypeId`, the fee's name (else the note, else the type), the freeze date, `amount`, `outstandingBalance` |
 | `bills show <ID>` | as above | one charge, with the provider, the lab and its tax id, the CPT codes, the note, the discount type and `allocationDiscountAmount` |
