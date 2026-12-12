@@ -257,11 +257,11 @@ fn manual_session(
 
 // ---------------------------------------------------------------- status
 
-/// `auth status`: local facts only, no request. `authenticated` is a stored
-/// session whose token has not expired by its own `exp`.
-pub fn status(stored_profile: &StoredProfile, json: bool, quiet: bool) -> Result<(), CliError> {
-    let store = SessionStore::open()?;
-    let (stored, session) = match store.held(stored_profile)? {
+/// Whether the profile has an entry, and the session in it. A key that was not
+/// given or is lost is an error: neither says the profile is signed out. A
+/// damaged entry is there, with no session to read and a warning.
+fn held_by(store: &SessionStore, profile: &StoredProfile) -> Result<(bool, Option<Session>), CliError> {
+    Ok(match store.held(profile)? {
         Held::Nothing => (false, None),
         Held::Is(session) => (true, Some(session)),
         Held::Lost(e) if e.reason() == Some(KEY_UNUSABLE) => return Err(e),
@@ -269,7 +269,13 @@ pub fn status(stored_profile: &StoredProfile, json: bool, quiet: bool) -> Result
             eprintln!("warning: {}", e.message());
             (true, None)
         }
-    };
+    })
+}
+
+/// `auth status`: local facts only, no request. `authenticated` is a stored
+/// session whose token has not expired by its own `exp`.
+pub fn status(stored_profile: &StoredProfile, json: bool, quiet: bool) -> Result<(), CliError> {
+    let (stored, session) = held_by(&SessionStore::open()?, stored_profile)?;
     let claims = session.as_ref().and_then(|s| s.claims().ok());
     let usable = claims
         .as_ref()
@@ -361,6 +367,21 @@ pub fn forget_login(profile: &StoredProfile) -> Result<LoggedOut, CliError> {
 /// profile out of the config under the lock.
 pub fn remove_login(gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
     remove_from(&SessionStore::open()?, gone, forget_browser, drop_entry)
+}
+
+/// What `profiles remove` says of a renamed profile: the member's id in a
+/// records store is made with the name the profile was added with, which only
+/// its config entry tells.
+pub fn removed_note(gone: &StoredProfile) -> Option<String> {
+    let first = session::added_as(gone);
+    (first != gone.name().as_str()).then(|| {
+        format!(
+            "`{}` was added as `{first}`, and the member's id in exported records is made with that name: to get the \
+             same id again, `{BIN} profiles add {first}`, sign in, then `{BIN} profiles rename {first} {}`",
+            gone.name(),
+            gone.name()
+        )
+    })
 }
 
 /// [`remove_login`] over `store`. It reads no keychain item.
@@ -480,8 +501,11 @@ fn run_logout(
     let gone = lock
         .forget_settling(delete_session, || Ok(()))
         .map_err(|e| match e.remedy() {
-            None => e.with_remedy(format!("the browser profile was left in place; {again}")),
-            Some(_) => e,
+            None => e
+                .with_note("the browser profile was left in place")
+                .with_remedy(again.clone()),
+            // That remedy is for the cause: what is left to do goes before it.
+            Some(_) => e.with_note(format_args!("the browser profile was left in place; {again}")),
         })?;
     let session_removed = gone.found || gone.again.unwrap_or(false);
     let browser = forget_profile.map(|forget| forget()).transpose();
@@ -787,6 +811,20 @@ mod tests {
         profiles.stored(&ProfileName::parse(name).unwrap()).unwrap()
     }
 
+    /// Only a renamed profile's removal loses the name its exported ids are
+    /// made with, so only that one is told of.
+    #[test]
+    fn removing_a_renamed_profile_names_the_name_it_was_added_with() {
+        let name = |n: &str| ProfileName::parse(n).unwrap();
+        let mut profiles = Profiles::new();
+        profiles.add(name("adult1"));
+        assert_eq!(removed_note(&profiles.stored(&name("adult1")).unwrap()), None);
+        profiles.rename(&name("adult1"), &name("home")).unwrap();
+        let note = removed_note(&profiles.stored(&name("home")).unwrap()).unwrap();
+        assert!(note.contains("profiles add adult1`"), "{note}");
+        assert!(note.contains("profiles rename adult1 home`"), "{note}");
+    }
+
     /// One vault serves every `--config`: the question says so, with how many
     /// sessions are of no profile here. Counting them asks the person nothing:
     /// with a keychain that would show a dialog, the number is left out.
@@ -812,6 +850,25 @@ mod tests {
         assert!(!asked.contains("of them"), "{asked}");
         assert!(asked.contains("Every --config shares the vault"), "{asked}");
         assert_eq!(keys.reads(), reads, "a dialog");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `auth status` of an entry that does not read: it is there, and not signed
+    /// in. Another profile's is not touched by it.
+    #[test]
+    fn a_damaged_entry_is_stored_and_not_signed_in() {
+        let dir = temp_dir("damaged");
+        let keys = Arc::new(MemoryKeys::new());
+        let open = || in_vault(Vault::new(keys.clone(), dir.join("vault")));
+        for name in ["adult1", "adult2"] {
+            open().put(&stored(name), &dummy_session()).unwrap();
+        }
+        let vault = Vault::new(keys.clone(), dir.join("vault"));
+        vault.put("adult1/session", &Secret::new("not-a-session")).unwrap();
+        let of = |name: &str| held_by(&open(), &stored(name)).unwrap();
+        assert!(matches!(of("adult1"), (true, None)));
+        assert!(matches!(of("adult2"), (true, Some(_))));
+        assert!(matches!(of("adult3"), (false, None)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -902,7 +959,7 @@ mod tests {
             let stopped = [
                 sign_in(&held).unwrap_err(),
                 sign_in(&new).unwrap_err(),
-                open().held(&held).err().unwrap(),
+                held_by(&open(), &held).err().unwrap(),
                 remove_leftover_from(&open(), &left, touched).unwrap_err(),
             ];
             for e in stopped {
@@ -928,7 +985,8 @@ mod tests {
             assert_eq!((e.exit_code(), files()), (1, before.clone()));
             assert!(e.remedy().unwrap().starts_with("embryooptions auth reset"), "{e}");
         }
-        assert!(matches!(open().held(&held).unwrap(), Held::Lost(_)));
+        let e = held_by(&open(), &held).err().unwrap();
+        assert!(e.remedy().unwrap().starts_with("embryooptions auth reset"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -985,10 +1043,17 @@ mod tests {
         assert!(e.message().contains("still on this machine"), "{e}");
         assert!(e.remedy().unwrap().contains(&again), "{e}");
 
-        let stays = || Err(CliError::Other("deleting the entry: no".into()));
-        let e = run_logout(&lock, stays, Some(browser), &adult1()).unwrap_err();
-        assert!(!forgotten.get());
-        let remedy = e.remedy().unwrap();
-        assert!(remedy.contains("left in place") && remedy.contains(&again), "{remedy}");
+        // A cause with a remedy of its own keeps it, and what is left is said too.
+        for own in [None, Some("unlock the keychain")] {
+            let stays = || {
+                let e = CliError::Other("deleting the entry: no".into());
+                Err(own.into_iter().fold(e, |e, own| e.with_remedy(own)))
+            };
+            let e = run_logout(&lock, stays, Some(browser), &adult1()).unwrap_err();
+            assert!(!forgotten.get());
+            assert!(e.message().contains("the browser profile was left in place"), "{e}");
+            assert!(e.to_string().contains(&again), "{e}");
+            assert!(own.is_none_or(|own| e.remedy() == Some(own)), "{e}");
+        }
     }
 }

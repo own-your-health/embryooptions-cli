@@ -13,7 +13,8 @@
 //! under `~/.config/embryooptions/vault/`, all under one key, the keychain
 //! item `vault-key` in `piekstra.embryooptions`. A new build of embryooptions
 //! asks the keychain once, however many profiles are signed in, and a run
-//! with nothing stored reads no keychain item at all.
+//! with nothing stored reads no keychain item, except `auth login`, which reads
+//! the key when an earlier sign-in left one.
 //!
 //! A renewal holds cli-common's `RefreshLock` (DESIGN.md §1.7) from the read
 //! of the stored session to the write of the renewed one, so two
@@ -280,6 +281,14 @@ impl SessionStore {
     pub fn clear(&self) -> Result<usize, CliError> {
         self.lock.forget(|| self.vault.clear())
     }
+}
+
+/// The name the profile was added with. It heads the storage name, so a rename
+/// leaves it, and a profile added again under that name has it again. Persisted
+/// identity: a records store's patient id is made with it.
+pub fn added_as(profile: &StoredProfile) -> &str {
+    let storage = profile.storage().as_str();
+    storage.split_once('.').map_or(storage, |(name, _)| name)
 }
 
 /// The one entry embryooptions keeps in the vault for a profile.

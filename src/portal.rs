@@ -11,7 +11,7 @@ use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, Reason};
 
 use crate::client::{self, Answer, ApiPath, Client};
-use crate::session::{Session, SessionStore};
+use crate::session::{added_as, Session, SessionStore};
 use crate::site::Clinic;
 use crate::token::Claims;
 
@@ -155,13 +155,10 @@ impl<'e> Site<'e> {
         })
     }
 
-    /// What tells this profile's member from the same member's under another
-    /// one: the name the profile was added with. It heads the storage name, so
-    /// a rename leaves it, and a profile added again under its name has it
-    /// again.
+    /// What tells this profile's member from the same one under another profile
+    /// ([`added_as`]).
     pub fn added_as(&self) -> &str {
-        let storage = self.profile.storage().as_str();
-        storage.split_once('.').map_or(storage, |(name, _)| name)
+        added_as(&self.profile)
     }
 
     /// The clinic the session was signed in at.

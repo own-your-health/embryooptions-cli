@@ -73,7 +73,7 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   them share the vault.
 - A keychain dialog that is denied or not answered stops `auth login` before
   the window opens or stdin is read, with nothing changed.
-- The config file holds the profile names.
+- The config file holds the profile names and their storage names.
 
 ## What embryooptions never does
 

@@ -85,7 +85,8 @@ and stops a command with nothing changed.
 A profile is one Embryo Options login, and a login belongs to one clinic.
 `auth login --clinic <SLUG>` names it (a DNS label, `site::Clinic`); it is
 stored with the session, so the profile's later sign-ins reuse it, and
-`auth logout` forgets it. The config holds only profile names.
+`auth logout` forgets it. The config holds the profile
+names and their storage names.
 
 A session is the vault entry `<storage name>/session`
 (`pk_cli_auth::vault::Vault::for_binary("embryooptions")`: one keychain item,
@@ -124,9 +125,11 @@ instead before the first read, when the access token expires within
 to the write of the new pair, and nothing is sent if another process
 renewed or signed in meanwhile. That trigger is the local clock, so
 `Site::api` also renews once per command when a read is answered 403
-(`Reason::Forbidden`) and sends the read again. A sign-in stores with
-`put_signin` (after
-`before_signin`, before the browser opens), and `delete` and `clear` go
+(`Reason::Forbidden`) and sends the read again. A sign-in calls
+`before_signin` before the browser opens or stdin is read, and stores through
+cli-common's `browser_signin` or `store_signin`. `SessionStore::delete` takes
+no lock itself: `auth logout` runs it under `RefreshLock::forget_settling` and
+`profiles remove` under `remove_with_browser`. `clear` and `remove_leftover` go
 through `RefreshLock::forget`. A refresh that fails otherwise than refused
 leaves a token not yet expired to be read with, with a warning. A refresh
 answered 401 or 403, or an expired token with no refresh token, is exit 3
@@ -157,6 +160,8 @@ are built by `token::test_token` from synthetic claims.
   refused, failed with the token still valid, no refresh token, a sign-in
   stored meanwhile or during the renewal, a pair that cannot be stored, a
   read's 403), and the refusals. `Env::warnings` keeps a test's warnings.
+- `tests/profile_required.rs`: every command, with whether it needs a login
+  (pk-med-records' `command_tests!`). A new command is added to its table.
 - `tests/no_personal_data.rs`.
 
 `make verify` = fmt-check, clippy, test, smoke.

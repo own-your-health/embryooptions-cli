@@ -89,7 +89,7 @@ pub fn run(cli: &Cli) -> Result<i32, CliError> {
         }
         Command::Profiles(cmd) => {
             no_profile(cli, "profiles")?;
-            run_without_adopt(cmd, &Host(&store(cli)), &cli.common)?;
+            run_without_adopt(cmd, &Host(&store(cli), cli.common.quiet), &cli.common)?;
         }
         Command::Config(cmd) => {
             no_profile(cli, "config")?;
@@ -384,8 +384,8 @@ pub(crate) fn configured(store: &ConfigStore) -> Result<Profiles, CliError> {
 }
 
 /// What embryooptions keeps for a profile beside its config entry: the vault entry
-/// and the browser profile, under its storage name.
-struct Host<'a>(&'a ConfigStore);
+/// and the browser profile, under its storage name. With `--quiet`, no notes.
+struct Host<'a>(&'a ConfigStore, bool);
 
 impl ProfileHost for Host<'_> {
     type Help = Help;
@@ -405,7 +405,11 @@ impl ProfileHost for Host<'_> {
         update_in(self.0, |cfg: &mut Config| &mut cfg.profiles, change)
     }
     fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
-        crate::auth::remove_login(gone, drop_entry)
+        crate::auth::remove_login(gone, drop_entry)?;
+        if let Some(note) = crate::auth::removed_note(gone).filter(|_| !self.1) {
+            eprintln!("note: {note}");
+        }
+        Ok(())
     }
     fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
         crate::auth::leftovers(args, found)

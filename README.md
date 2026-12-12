@@ -115,7 +115,7 @@ in again:
 
 | Command | Output |
 |---|---|
-| `profiles list\|add\|rename\|remove\|leftovers` | `profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1` |
+| `profiles list\|add\|rename\|remove\|leftovers` | `profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1` |
 | `auth login --browser\|--stdin`, `auth status\|logout\|reset` | `auth-login/v1`, `auth-status/v1`, … |
 | `patients list` | `patient-list/v1`: the member the sign-in is, with the id `records export --patient` takes |
 | `accounts list` | `account-list/v1`: the account, what is owed, the bills open and the next bill |
@@ -148,9 +148,18 @@ added again, or a config made anew, starts signed out.
 `--remove <STORAGE_NAME>` deletes one after asking. Another `--config` of yours
 may still use a listed one.
 
+`medrec refresh` finds a source's login by the profile's name. After a rename,
+bind the source again: `medrec --profile <FOLDER> refresh add --source <ID>
+--provider-profile <NEW NAME>`.
+
 The id `patients list` gives the member comes from the clinic, the member and
-the name the profile was added with. A rename leaves it as it is, and so does
-removing the profile and adding it again under that name.
+the name the profile was added with, and a records store such as medrec files
+the records under it. A rename leaves it as it is. For a profile that was
+renamed, only its config entry tells that first name: once the profile is
+removed, or the config is lost, adding it under its present name gives the
+member another id, and the records another patient. To get the first id
+again, add the profile under the first name, sign in, and rename it. `profiles
+remove` prints those commands when the two names differ.
 
 `auth logout` removes the session, then the browser profile. `profiles remove`
 starts with the browser profile and, while Chrome is open on it, removes
@@ -167,6 +176,10 @@ sessions, browser profiles and settings. Scripts change where they relied on one
 - `profiles add` of a configured profile is exit 2 (it was 0), and `profiles
   remove` of one that is not is exit 2 (it was 4). A setup step that may run
   twice checks `profiles list --json` first.
+- A keychain that refuses the read, or whose dialog nobody answers, is exit 3
+  (it was 1), and one out of reach is exit 5 (it was 1). What is stored is kept:
+  check `error.reason` for `key_not_read` before taking exit 3 for a lost
+  sign-in.
 
 Going back to v0.1.1 works until a profile is added or renamed. After that
 v0.1.1 refuses the config (exit 1, "was written by a newer version") and
