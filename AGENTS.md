@@ -26,7 +26,7 @@ questions).
 |---|---|
 | `src/cli.rs` | the clap tree |
 | `src/app.rs` | dispatch, argument checks, `Host` (what `profiles` removes and lists), config, info, output |
-| `src/auth.rs` | `auth login` (`--clinic`, `--browser`, `--stdin`), `status`, `logout` of one `--profile`, `auth reset`: the browser-profile seams |
+| `src/auth.rs` | `auth login` (`--clinic`, `--browser`, `--stdin`), `status`, `logout` of one `--profile`, `auth reset` (`reset_done`, `auth-reset/v1`'s shared fields): the browser-profile seams. `auth key` is in `src/app.rs`; it and `auth reset` refuse `--profile` |
 | `src/session.rs` | `SessionStore`: get, put and delete a profile's session (clinic, tokens, user agent) in the vault; the only code that knows where it lives |
 | `src/site.rs` | `Clinic`, the sign-in's browser capture (`TOKENS_JS`) and the token check (`SESSION_CHECK`, `judge`) |
 | `src/token.rs` | the access token's claims, read locally (member id, clinic id, expiry), and what `--stdin` accepts |
@@ -80,7 +80,9 @@ member a second record. Every write and removal of a session goes through
 `SessionStore::lock`, which is not re-entrant. A renewal goes on only with the
 same member at the same clinic (`Session::same_account`). Only `Held::Lost` may
 be replaced or removed unread: an error is a keychain that did not give the key,
-and stops a command with nothing changed.
+and stops a command with nothing changed. A key read without a terminal ends after 60 seconds
+(exit 3, `key_not_read`): stop calling the command and tell the owner, since
+each run raises another dialog.
 
 A profile is one Embryo Options login, and a login belongs to one clinic.
 `auth login --clinic <SLUG>` names it (a DNS label, `site::Clinic`); it is

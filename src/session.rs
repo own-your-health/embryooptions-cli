@@ -178,6 +178,11 @@ impl SessionStore {
         SessionStore { vault, lock }
     }
 
+    /// The vault: `auth key` reads its key.
+    pub fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
     /// One renewal of the profile's session under the lock: the stored
     /// session is read again, and `grant` runs only if `due` still holds for
     /// it. Otherwise another process renewed it, or signed in, meanwhile,
@@ -308,7 +313,7 @@ fn remedied(e: CliError, profile: &ProfileName) -> CliError {
 }
 
 /// The error of a lost key, naming embryooptions's own way out.
-fn lost_key(e: CliError) -> CliError {
+pub fn lost_key(e: CliError) -> CliError {
     match e.reason() {
         Some(KEY_UNUSABLE) => e.with_remedy(format!(
             "{BIN} auth reset removes every session and the key, for every --config; then sign in again"
